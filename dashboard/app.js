@@ -1,6 +1,8 @@
 /* Token Radar v9 dashboard. Reads window.RADAR (written by main.ts).
-   All economics recompute live from implied value + launch odds, so the
-   what-if sliders, the matrix and the board row always agree. */
+   Rows carry only the primitives [slug, name, category, nChains, chain1,
+   tvl, implied, odds, rangeLo, rangeHi, growth, age, watchlist, chain2];
+   net, $/h, verdict and break-evens recompute live from implied + odds,
+   so the what-if sliders, the matrix and the board row always agree. */
 const R = window.RADAR, M = R.meta;
 const $ = (s) => document.querySelector(s);
 const fmtM = (v) => "$" + (v / 1e6).toFixed(1) + "M";
@@ -16,18 +18,23 @@ function params() {
 }
 let S = params();
 if (S.drop > 1) S.drop /= 100;
-function econ(implied, odds, dep, drop, hor) {
-  const gross = implied * drop * odds * (dep / 1e6);
+/* Farm economics — identical to main.ts econ(). The drop pool is split
+   among N = round(5000 + 100*sqrt(TVL/$1M)) finishers; the farmer's
+   share is deposit / (N * $1,000). $/h = net / 3.5; FARM iff $/h >= $25. */
+function finishers(tvl) { return Math.round(5000 + 100 * Math.sqrt(tvl / 1e6)); }
+function econ(implied, odds, dep, drop, hor, tvl) {
+  const n = finishers(tvl);
+  const gross = implied * drop * odds * (dep / (n * 1000));
   const tbill = dep * 0.04 * ((hor * 7) / 90);
   const net = gross - 14 - tbill;
   const ph = net / 3.5;
   const verdict = ph >= 25 ? "FARM" : net >= 0 ? "MARGINAL" : "SKIP";
-  const scale = implied * odds * (dep / 1e6);
-  return { gross, tbill, net, ph, verdict,
+  const scale = implied * odds * (dep / (n * 1000));
+  return { gross, tbill, net, ph, verdict, finishers: n,
     beDrop: scale > 0 ? (14 + tbill) / scale : null,
-    beOdds: implied * drop * (dep / 1e6) > 0 ? (14 + tbill) / (implied * drop * (dep / 1e6)) : null };
+    beOdds: implied * drop * (dep / (n * 1000)) > 0 ? (14 + tbill) / (implied * drop * (dep / (n * 1000))) : null };
 }
-function live(r) { const e = econ(r[6], r[7], S.dep, S.drop, S.hor); return { e, slug: r[0] }; }
+function live(r) { const e = econ(r[6], r[7], S.dep, S.drop, S.hor, r[5]); return { e, slug: r[0] }; }
 function counts() {
   const c = { FARM: 0, MARGINAL: 0, SKIP: 0 };
   for (const r of R.rows) c[live(r).e.verdict]++;
@@ -36,28 +43,75 @@ function counts() {
 function pill(v) { return `<span class="pill ${v}">${v}</span>`; }
 function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
 
-/* Farm steps — same templates as main.ts farmSteps(). */
-function farmSteps(r, hor) {
+/* Farm steps — identical logic to main.ts farmSteps(). Row fields:
+   name r[1], category r[2], nChains r[3], chain1 r[4], TVL r[5],
+   growth r[10], age r[11], chain2 r[13]. */
+const FAM = {
+  Lending: "LEND", "Uncollateralized Lending": "LEND", "Collateral Markets": "LEND",
+  Dexs: "DEX",
+  Yield: "YIELD", "Yield Aggregator": "YIELD",
+  RWA: "RWA",
+  CDP: "CDP", "CDP Manager": "CDP", "Dual-Token Stablecoin": "CDP", "Stablecoin Wrapper": "CDP",
+  "Risk Curators": "CURATOR", "Onchain Capital Allocator": "CURATOR",
+  "Basis Trading": "BASIS",
+  Derivatives: "DERIV", "Interest Rate Derivatives": "DERIV", "Leveraged Farming": "DERIV",
+  "Staking Pool": "STAKE", Restaking: "STAKE",
+  "Cross Chain Bridge": "BRIDGE",
+  Chain: "CHAIN",
+  Farm: "FARM",
+  "Anchor BTC": "BTC", "Decentralized BTC": "BTC",
+  CeDeFi: "CEDEFI",
+};
+const MECH = {
+  LEND: ["supply {D} to the deepest lending market on {C}", "repay {S} and re-supply it"],
+  DEX: ["add {D} as liquidity to the largest pool on {C}", "swap {S} through the pool"],
+  YIELD: ["deposit {D} into the highest-TVL vault on {C}", "claim the yield and re-deposit {S}"],
+  RWA: ["deposit {D} into the tokenized-asset vault on {C}", "check the vault balance and top up {S}"],
+  CDP: ["lock {D} as collateral in a vault on {C} and mint the stablecoin", "check the vault health and top up collateral"],
+  CURATOR: ["allocate {D} to the curator vault on {C}", "review the curator allocation and move {S}"],
+  BASIS: ["deposit {D} into the delta-neutral vault on {C}", "check the funding-rate exposure and rebalance {S}"],
+  DERIV: ["open a {D} position on the {C} market at 1x, no leverage", "close and reopen a {S} slice"],
+  STAKE: ["stake {D} on {C} and hold the liquid receipt token", "check the staking yield and restake {S}"],
+  BRIDGE: ["bridge {D} through {name} from {C} to {C2}", "bridge {S} back once so the log shows repeated use"],
+  CHAIN: ["bridge {D} onto {C} and use it in the chain's flagship app", "pay gas for one {C} transaction a week"],
+  FARM: ["deposit {D} into the {name} farm on {C}", "harvest and re-deposit {S}"],
+  BTC: ["lock {D} of BTC in {name} on {C} and hold the receipt", "check the peg and top up {S}"],
+  CEDEFI: ["deposit {D} into {name}'s custodial yield product on {C}", "check the yield statement and re-deposit {S}"],
+};
+function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+function farmSteps(r, dep, hor) {
   const name = r[1], cat = r[2] || "DeFi", chain = r[4] || "Ethereum";
-  const dep = "$1,000";
-  const lendingLike = ["Lending", "Yield", "RWA", "CDP", "Basis Trading", "Liquid Staking"].includes(cat);
-  const step4 = cat === "Dexs"
-    ? `Add ${dep} as liquidity to the main ${name} pool on ${chain} and keep the LP receipt. Cost: ~$2 gas. Time: ~10 min.`
-    : lendingLike
-      ? `Supply ${dep} to the ${cat} pool on ${name}; choose the deepest pool to keep slippage low. Cost: ~$2 gas. Time: ~10 min.`
-      : `Put ${dep} to work in ${name}'s main ${cat} product on ${chain} and confirm the position receipt. Cost: ~$2 gas. Time: ~10 min.`;
+  const chain2 = r[13] || "";
+  const n = finishers(r[5]);
+  const D = "$" + dep.toLocaleString("en-US");
+  const D25 = "$" + Math.round(dep * 0.25).toLocaleString("en-US");
+  const D5 = "$" + Math.round(dep * 0.05).toLocaleString("en-US");
+  const tvlM = "$" + (r[5] / 1e6).toFixed(1) + "M";
+  const age = (+r[11]).toFixed(1);
+  const gr = (+r[10]) * 100;
+  const grS = (gr >= 0 ? "+" : "") + gr.toFixed(1);
+  const fam = FAM[cat] || "";
+  let mech = MECH[fam];
+  if (fam === "BRIDGE" && !chain2) mech = ["bridge {D} into {C} through {name} and hold the receipt on the destination chain", "bridge {S} back once so the log shows repeated use"];
+  const fill = (s) => s.replaceAll("{D}", D).replaceAll("{S}", D5).replaceAll("{C}", chain).replaceAll("{C2}", chain2 || chain).replaceAll("{name}", name);
+  const core = mech
+    ? fill(mech[0])
+    : `deposit ${D} into ${name} on ${chain} — it holds ${tvlM} TVL after ${age}y with no token, and about ${n.toLocaleString("en-US")} farmers split its drop`;
+  const weekly = mech
+    ? fill(mech[1])
+    : `use ${name} on ${chain} once a week (${D5} action) so the activity log shows real usage`;
   const step6 = r[3] >= 2
-    ? `Repeat a small position on ${r[18] || "a second chain"} too, so the farm covers ${name}'s second chain. Cost: ~$2 gas. Time: ~15 min.`
+    ? `Repeat a ${D25} position on ${chain2}, ${name}'s second chain, so the farm covers two chains. Cost: ~$2 gas. Time: ~15 min.`
     : `Leave the position untouched between weekly check-ins; moving funds in and out burns gas for nothing. Cost: $0. Time: ~5 min/week.`;
   return [
-    `Open a fresh wallet for ${name} and fund it with ${dep} on ${chain}. Write the seed phrase on paper and store it offline. Cost: ~$2 gas. Time: ~10 min.`,
-    `Bridge ${dep} to ${chain} with the official bridge and wait for the receipt to confirm on-chain. Cost: ~$3 bridge fee. Time: ~15 min.`,
+    `Open a fresh wallet for ${name} and fund it with ${D} on ${chain} — ${name} runs on ${r[3]} chain${r[3] > 1 ? "s" : ""}, and ${chain} is its first listed chain. Write the seed phrase on paper and store it offline. Cost: ~$2 gas. Time: ~10 min.`,
+    `Bridge ${D} to ${chain} with the official bridge and wait for the receipt to confirm on-chain. Cost: ~$3 bridge fee. Time: ~15 min.`,
     `Connect the farming wallet to ${name} on ${chain} and confirm the dashboard shows your address. Cost: $0. Time: ~5 min.`,
-    step4,
-    `Use ${name} at least once a week so the activity log shows real usage, not a single deposit. Cost: ~$1 gas/week. Time: ~10 min/week.`,
+    `${cap(core)}. Cost: ~$2 gas. Time: ~10 min.`,
+    `${cap(weekly)} — TVL moved ${grS}% in 7 days, so weekly use also tracks the farm heating up. Cost: ~$1 gas/week. Time: ~10 min/week.`,
     step6,
     `Follow ${name}'s announcements and governance forum for token hints; snapshot dates are never announced in advance. Cost: $0. Time: ~10 min/week.`,
-    `Hold the position for the full ${hor}-week horizon; early exits usually forfeit points or rewards. Cost: $0. Time: ~5 min/week.`,
+    `Hold the position for the full ${hor}-week horizon; the plan assumes ${n.toLocaleString("en-US")} finishers split the drop, so exiting early forfeits the position. Cost: $0. Time: ~5 min/week.`,
     `When a token or points claim opens, claim only from the official ${name} app and verify the contract address first. Cost: ~$3 gas. Time: ~20 min.`,
     `After claiming, withdraw the deposit, record the net result, and move funds back to ${chain}. Cost: ~$3 gas. Time: ~15 min.`,
   ];
@@ -65,7 +119,7 @@ function farmSteps(r, hor) {
 
 let sortKey = "rank", sortDir = 1;
 function sortedRows() {
-  const idx = { rank: -1, implied: 6, odds: 7, net: 8, ph: 9, tvl: 5 };
+  const idx = { rank: -1, implied: 6, odds: 7, tvl: 5 }; // net/ph sort on live econ, not on stored fields
   const arr = R.rows.map((r, i) => ({ r, i, e: live(r).e }));
   const k = sortKey;
   arr.sort((a, b) => {
@@ -80,7 +134,7 @@ function sortedRows() {
 }
 function rowHtml(a, rank) {
   const r = a.r, e = a.e;
-  return `<tr class="${e.verdict === "FARM" ? "farm" : ""}"><td>${rank}</td><td><a href="#view=detail&slug=${r[0]}">${esc(r[1])}</a>${r[17] ? "" : ""}</td><td>${esc(r[2] || "—")}</td><td class="num">${r[3]}</td><td class="num">${fmtM(r[5])}</td><td class="num"><b>${fmtM(r[6])}</b></td><td class="num">${fmtM(r[11])}–${fmtM(r[12])}</td><td class="num">${fmtPct(r[7])}</td><td class="num">${fmt$(e.net)}</td><td class="num">${fmtPh(e.ph)}</td><td>${pill(e.verdict)}</td></tr>`;
+  return `<tr class="${e.verdict === "FARM" ? "farm" : ""}"><td>${rank}</td><td><a href="#view=detail&slug=${r[0]}">${esc(r[1])}</a></td><td>${esc(r[2] || "—")}</td><td class="num">${r[3]}</td><td class="num">${fmtM(r[5])}</td><td class="num"><b>${fmtM(r[6])}</b></td><td class="num">${fmtM(r[8])}–${fmtM(r[9])}</td><td class="num">${fmtPct(r[7])}</td><td class="num">${fmt$(e.net)}</td><td class="num">${fmtPh(e.ph)}</td><td>${pill(e.verdict)}</td></tr>`;
 }
 function renderBoard() {
   const c = counts();
@@ -101,7 +155,7 @@ function renderBoard() {
   h += `<div class="card"><h3>Verify — ledger &amp; model</h3><p>Ledger: ${M.ledger.total} = ${M.ledger.comps_mcap_ge_1m} comps + ${M.ledger.token_mcap_lt_1m} token &lt;$1M + ${M.ledger.token_mcap_null} token, no mcap + ${M.ledger.watchlist} watchlist + ${M.ledger.off_watchlist_no_token} off-watchlist, no token.</p><p>Value blind: LOO ×${M.model.blind.loo} · WF ×${M.model.blind.wf} · 5F ×${M.model.blind.f5} · LOCO ×${M.model.blind.loco} · AVG ×${M.model.blind.avg} (base ×${M.model.baseBlind.avg}). WF worsened +0.105 and LOO +0.029 vs base — reported, not hidden.</p><p>Odds (5-fold): AUC ${M.odds.auc} · Brier ${M.odds.brier} (constant ${M.odds.brierBaseline}) · calibration max gap ${M.odds.calibGapPp}pp · median odds ${fmtPct(M.odds.medBoard)} (board) / ${fmtPct(M.odds.medNoToken)} (all pre-token). GD vs IRLS max diff ${M.odds.gdIrlsMaxDiff}.</p><p>Range honesty: P25–P75 covers ${(M.model.interval.cover50*100).toFixed(1)}% of comps; P10–P90 covers ${(M.model.interval.cover80*100).toFixed(1)}%.</p><p class="small muted">Gaps: ${M.gaps.missing_category} missing category · ${M.gaps.missing_change_7d} missing 7-day change · ${M.gaps.missing_listed_at} missing listed_at (${M.gaps.missing_listed_at_comps}/${M.ledger.comps_mcap_ge_1m} comps); missing ages imputed to median comp age ${M.gaps.median_age_years}y; missing growth → 0, clamped to [−50, 100].</p></div></div>`;
   h += `<div class="grid2"><div class="card"><h3>Value model — 110 comps (ln TVL vs ln mcap)</h3><div id="scatter"></div><p class="small muted">Points: comps. Line: fitted curve (chains = 3, non-top-6). Band: P10–P90 of LOO residuals. Ticks 16 / 20 / 24 on both axes.</p></div>`;
   h += `<div class="card"><h3>Top-6 categories (by comps)</h3><div id="bars"></div><p class="small muted">The interaction term uses these six categories only; every other category enters the value model through TVL and chain count alone.</p></div></div>`;
-  h += `<div class="warn"><b>What we don't know.</b> The snapshot cannot say whether or when a token launches — launch odds are a fitted probability that a protocol with this record has a token, not a launch forecast. 113 protocols have no listing date (age imputed). The farm counts at defaults are computed from the stated formula; an earlier draft claimed FARM 4 / MARGINAL 128 / SKIP 66 at defaults, but that split does not follow from the stated formula with these fitted odds, so the board shows the computed split. The $10,000 / 14% state reproduces 190 FARM.</div>`;
+  h += `<div class="warn"><b>What we don't know.</b> The snapshot cannot say whether or when a token launches — launch odds are a fitted probability that a protocol with this record has a token, not a launch forecast. 113 protocols have no listing date (age imputed). The farm counts at defaults are computed from the stated formula; an earlier draft claimed FARM 4 / MARGINAL 128 / SKIP 66 at defaults, but that split does not follow from the stated formula with these fitted odds, so the board shows the computed split. The $10,000 / 14% state gives 158 FARM; finisher counts are estimates.</div>`;
   $("#view").innerHTML = h;
   document.querySelectorAll("th[data-k]").forEach((el) => el.addEventListener("click", () => {
     const k = el.getAttribute("data-k");
@@ -140,27 +194,27 @@ function drawBars() {
 }
 function renderDetail() {
   const r = R.rows.find((x) => x[0] === S.slug) || R.rows[0];
-  const e = econ(r[6], r[7], S.dep, S.drop, S.hor);
-  const steps = farmSteps(r, S.hor);
+  const e = econ(r[6], r[7], S.dep, S.drop, S.hor, r[5]);
+  const steps = farmSteps(r, S.dep, S.hor);
   const medImp = R.rows.map((x) => x[6]).sort((a, b) => a - b)[Math.floor(R.rows.length / 2)];
   const medOdds = R.rows.map((x) => x[7]).sort((a, b) => a - b)[Math.floor(R.rows.length / 2)];
   const medTvl = R.rows.map((x) => x[5]).sort((a, b) => a - b)[Math.floor(R.rows.length / 2)];
   const b = M.model.beta;
   const L1 = Math.log(r[5]), L0 = Math.log(50000000);
   const sizeMult = Math.exp(b[1] * (L1 - L0) + b[3] * ((L1 * L1 - L0 * L0) / 100));
-  let h = `<h2>${esc(r[1])} <span class="muted small">#${R.rows.indexOf(r) + 1} · ${esc(r[2] || "—")} · ${r[3]} chain${r[3] > 1 ? "s" : ""} · TVL ${fmtM(r[5])} · ${r[17] ? "watchlist" : "off-watchlist"}</span></h2><div class="grid2"><div>`;
-  h += `<div class="verdictbox ${e.verdict}"><b style="font-size:16px">${e.verdict}</b> · net ${fmt$(e.net)} · ${fmtPh(e.ph)} · break-even drop share ${e.beDrop === null ? "—" : fmtPct(Math.min(e.beDrop, 9.99))} · break-even launch odds ${e.beOdds === null ? "—" : fmtPct(Math.min(e.beOdds, 9.99))}<p class="small">Reconciliation: implied value ${fmtM(r[6])} × drop ${(S.drop * 100).toFixed(1)}% × launch odds ${fmtPct(r[7])} × deposit $${S.dep.toLocaleString()}/1e6 = gross ${fmt$(e.gross)}; minus $14 gas and ${fmt$(e.tbill)} T-bill = net ${fmt$(e.net)} over 3.5 h. The matrix cell at $${S.dep.toLocaleString()} × ${(S.drop * 100).toFixed(1)}% below equals this row's $/hour by construction.</p></div>`;
+  let h = `<h2>${esc(r[1])} <span class="muted small">#${R.rows.indexOf(r) + 1} · ${esc(r[2] || "—")} · ${r[3]} chain${r[3] > 1 ? "s" : ""} · TVL ${fmtM(r[5])} · ${r[12] ? "watchlist" : "off-watchlist"}</span></h2><div class="grid2"><div>`;
+  h += `<div class="verdictbox ${e.verdict}"><b style="font-size:16px">${e.verdict}</b> · net ${fmt$(e.net)} · ${fmtPh(e.ph)} · break-even drop share ${e.beDrop === null ? "—" : fmtPct(Math.min(e.beDrop, 9.99))} · break-even launch odds ${e.beOdds === null ? "—" : fmtPct(Math.min(e.beOdds, 9.99))}<p class="small">Reconciliation: implied ${fmtM(r[6])} × drop ${(S.drop * 100).toFixed(1)}% × odds ${fmtPct(r[7])} × $${S.dep.toLocaleString()} / (${e.finishers.toLocaleString()} finishers × $1,000) = gross ${fmt$(e.gross)}; minus $14 gas and ${fmt$(e.tbill)} T-bill = net ${fmt$(e.net)} over 3.5 h. The matrix cell below equals this row's $/hour by construction.</p></div>`;
   h += `<h3>10-step farm plan</h3><ol class="steps">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>`;
-  h += `<h3>Sensitivity — $/hour vs drop share (deposit $${S.dep.toLocaleString()}, ${S.hor} wks)</h3><table><thead><tr><th>Drop</th>${[0.01, 0.05, 0.1, 0.14, 0.2].map((d) => `<th class="num">${(d * 100).toFixed(0)}%</th>`).join("")}</tr></thead><tbody><tr><td>$/hour</td>${[0.01, 0.05, 0.1, 0.14, 0.2].map((d) => `<td class="num">${fmtPh(econ(r[6], r[7], S.dep, d, S.hor).ph)}</td>`).join("")}</tr></tbody></table>`;
+  h += `<h3>Sensitivity — $/hour vs drop share (deposit $${S.dep.toLocaleString()}, ${S.hor} wks)</h3><table><thead><tr><th>Drop</th>${[0.01, 0.05, 0.1, 0.14, 0.2].map((d) => `<th class="num">${(d * 100).toFixed(0)}%</th>`).join("")}</tr></thead><tbody><tr><td>$/hour</td>${[0.01, 0.05, 0.1, 0.14, 0.2].map((d) => `<td class="num">${fmtPh(econ(r[6], r[7], S.dep, d, S.hor, r[5]).ph)}</td>`).join("")}</tr></tbody></table>`;
   h += `</div><div>`;
   h += `<h3>Matrix — $/hour by deposit × drop share (${S.hor} wks)</h3><table><thead><tr><th>Deposit \\ Drop</th>${[0.01, 0.05, 0.1, 0.14, 0.2].map((d) => `<th class="num">${(d * 100).toFixed(0)}%</th>`).join("")}</tr></thead><tbody>`;
   [100, 1000, 5000, 10000].forEach((dep) => {
-    h += `<tr><td>$${dep.toLocaleString()}</td>${[0.01, 0.05, 0.1, 0.14, 0.2].map((d) => { const v = econ(r[6], r[7], dep, d, S.hor).ph; const cur = dep === S.dep && Math.abs(d - S.drop) < 1e-9; return `<td class="num" ${cur ? 'style="background:#fef3c7;font-weight:700"' : ""}>${fmtPh(v)}</td>`; }).join("")}</tr>`;
+    h += `<tr><td>$${dep.toLocaleString()}</td>${[0.01, 0.05, 0.1, 0.14, 0.2].map((d) => { const v = econ(r[6], r[7], dep, d, S.hor, r[5]).ph; const cur = dep === S.dep && Math.abs(d - S.drop) < 1e-9; return `<td class="num" ${cur ? 'style="background:#fef3c7;font-weight:700"' : ""}>${fmtPh(v)}</td>`; }).join("")}</tr>`;
   });
   h += `</tbody></table>`;
   h += `<h3>Calibration — 6 bands (5-fold odds)</h3><table><thead><tr><th>Band</th><th class="num">n</th><th class="num">Mean pred</th><th class="num">Mean actual</th></tr></thead><tbody>${M.odds.calibBands.map((cb) => `<tr><td>${(cb.band / 6).toFixed(2)}–${((cb.band + 1) / 6).toFixed(2)}</td><td class="num">${cb.n}</td><td class="num">${cb.meanPred === null ? "—" : fmtPct(cb.meanPred)}</td><td class="num">${cb.meanActual === null ? "—" : fmtPct(cb.meanActual)}</td></tr>`).join("")}</tbody></table>`;
-  h += `<h3>Benchmark — this row vs board median</h3><table><tbody><tr><td>Implied value</td><td class="num">${fmtM(r[6])} vs ${fmtM(medImp)} median</td></tr><tr><td>Launch odds</td><td class="num">${fmtPct(r[7])} vs ${fmtPct(medOdds)} median</td></tr><tr><td>TVL</td><td class="num">${fmtM(r[5])} vs ${fmtM(medTvl)} median</td></tr><tr><td>Growth 7d / age</td><td class="num">${(r[15] * 100).toFixed(1)}% / ${r[16].toFixed(1)}y</td></tr></tbody></table>`;
-  h += `<p class="small muted">Size-curve note: the quadratic term's beta fell 1.911 → 1.547 from the previous version, so the size curve is flatter now; at fixed chains the model values this TVL at ×${sizeMult.toFixed(3)} the value at the $50M floor. Range P25–P75: ${fmtM(r[11])}–${fmtM(r[12])}.</p>`;
+  h += `<h3>Benchmark — this row vs board median</h3><table><tbody><tr><td>Implied value</td><td class="num">${fmtM(r[6])} vs ${fmtM(medImp)} median</td></tr><tr><td>Launch odds</td><td class="num">${fmtPct(r[7])} vs ${fmtPct(medOdds)} median</td></tr><tr><td>TVL</td><td class="num">${fmtM(r[5])} vs ${fmtM(medTvl)} median</td></tr><tr><td>Growth 7d / age</td><td class="num">${(r[10] * 100).toFixed(1)}% / ${r[11].toFixed(1)}y</td></tr></tbody></table>`;
+  h += `<p class="small muted">Size-curve note: the quadratic term's beta fell 1.911 → 1.547 from the previous version, so the size curve is flatter now; at fixed chains the model values this TVL at ×${sizeMult.toFixed(3)} the value at the $50M floor. Range P25–P75: ${fmtM(r[8])}–${fmtM(r[9])}.</p>`;
   h += `</div></div>`;
   $("#view").innerHTML = h;
 }

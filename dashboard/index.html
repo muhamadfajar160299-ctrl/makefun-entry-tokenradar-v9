@@ -27,7 +27,7 @@
 </section>
 <main id="view"></main>
 <footer>
-  <p>Method: OLS on ln(mcap) over 110 comps, features [1, lnTVL, chains, lnTVL²/100, chains×1[top-6]]; kept only after 4 blind tests. Odds: L2 logistic λ=0.1. Farm: gross = implied × drop × odds × deposit/1e6; net = gross − $14 gas − 4% T-bill/90d; $/h = net/3.5; FARM iff $/h ≥ $25. Implied value is this entry's own claim, never make.fun's.</p>
+  <p>Method: OLS on ln(mcap) over 110 comps, features [1, lnTVL, chains, lnTVL²/100, chains×1[top-6]]; kept only after 4 blind tests. Odds: L2 logistic λ=0.1. Farm: gross = implied × drop × odds × deposit/(finishers × $1,000), finishers = round(5000 + 100×√(TVL/$1M)); net = gross − $14 gas − 4% T-bill/90d; $/h = net/3.5; FARM iff $/h ≥ $25. Implied value is this entry's own claim, never make.fun's.</p>
   <p id="honesty"></p>
 </footer>
 <script src="data.js"></script>
