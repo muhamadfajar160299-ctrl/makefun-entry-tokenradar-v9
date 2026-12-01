@@ -328,12 +328,17 @@ function farmSteps(p, dep, horWks, medAge) {
   const step6 = p.chains.length >= 2
     ? `Repeat a ${D25} position on ${chain2}, ${name}'s second chain, so the farm covers two chains. Cost: ~$2 gas. Time: ~15 min.`
     : `Leave the position untouched between weekly check-ins; moving funds in and out burns gas for nothing. Cost: $0. Time: ~5 min/week.`;
+  const trend = gr > 0
+    ? "so weekly use also tracks the farm heating up"
+    : gr < 0
+      ? "so check weekly whether use is recovering before adding more"
+      : "so weekly use keeps the activity log warm while TVL is flat";
   return [
     `Open a fresh wallet for ${name} and fund it with ${D} on ${chain} — ${name} runs on ${p.chains.length} chain${p.chains.length > 1 ? "s" : ""}, and ${chain} is its first listed chain. Write the seed phrase on paper and store it offline. Cost: ~$2 gas. Time: ~10 min.`,
     `Bridge ${D} to ${chain} with the official bridge and wait for the receipt to confirm on-chain. Cost: ~$3 bridge fee. Time: ~15 min.`,
     `Connect the farming wallet to ${name} on ${chain} and confirm the dashboard shows your address. Cost: $0. Time: ~5 min.`,
     `${cap(core)}. Cost: ~$2 gas. Time: ~10 min.`,
-    `${cap(weekly)} — TVL moved ${grS}% in 7 days, so weekly use also tracks the farm heating up. Cost: ~$1 gas/week. Time: ~10 min/week.`,
+    `${cap(weekly)} — TVL moved ${grS}% in 7 days, ${trend}. Cost: ~$1 gas/week. Time: ~10 min/week.`,
     step6,
     `Follow ${name}'s announcements and governance forum for token hints; snapshot dates are never announced in advance. Cost: $0. Time: ~10 min/week.`,
     `Hold the position for the full ${horWks}-week horizon; the plan assumes ${n.toLocaleString("en-US")} finishers split the drop, so exiting early forfeits the position. Cost: $0. Time: ~5 min/week.`,
